@@ -8,7 +8,7 @@ Type=simple
 User=chessalive
 Group=chessalive
 Environment=NODE_ENV=production
-Environment=GOMEMLIMIT=5GiB
+Environment=GOMEMLIMIT=8GiB
 Environment=CHESSALIVE_COACH5_ENGINE=/usr/games/stockfish
 # The Coach's browser engine (app ADR 2026-10-22, baseline 0.15): a web player's page runs their Coach
 # searches over the hub. /etc/chessalive.env may set it false to switch it off.
@@ -22,16 +22,16 @@ RestartSec=2
 TimeoutStopSec=90
 # SIGTERM only chessd, which stops its V4 runtime child itself; systemd SIGKILLs anything left over.
 KillMode=mixed
-# Memory budget: Go 5 GiB (GOMEMLIMIT) + the Coach V4 runtime child (Node) up to 1.5 GiB.
-MemoryMax=9G
-MemoryHigh=7G
+# Memory budget: Mumbai is pure production (Pre-Prod & CI moved to Hyderabad A1).
+MemoryMax=10G
+MemoryHigh=9G
 OOMPolicy=stop
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/opt/chessalive/data /run/chessalive
-LimitNOFILE=65535
+LimitNOFILE=262144
 
 [Install]
 WantedBy=multi-user.target

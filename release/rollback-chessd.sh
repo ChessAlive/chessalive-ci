@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Single-slot Mumbai rollback & unified (Mumbai Prod + Hyderabad Pre-Prod) status probe.
+# Zero-disruption Mumbai chessgate rollback & unified (Mumbai Prod + Hyderabad Pre-Prod) status probe.
 set -euo pipefail
 CI_ROOT="${CI_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 MODE=rollback
 case "${1:-}" in
+  "") ;;
   --status) MODE=status ;;
-  '') ;;
   *) echo 'Usage: rollback-chessd.sh [--status]' >&2; exit 64 ;;
 esac
 [[ "$#" -le 1 ]] || exit 64
@@ -15,7 +15,7 @@ OCI_USER="${DEPLOY_USER:-${OCI_USER:-ubuntu}}"
 SSH_KEY="${DEPLOY_SSH_KEY:-${SSH_KEY:-}}"
 REMOTE_ROOT="${REMOTE_ROOT:-/opt/chessalive}"
 SERVICE="${SERVICE:-chessd}"
-HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:8080/health}"
+HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:8079/health}"
 HEALTH_RETRIES="${HEALTH_RETRIES:-30}"
 HEALTH_INTERVAL="${HEALTH_INTERVAL:-1}"
 [[ "${OCI_USER}" =~ ^[a-zA-Z0-9_.-]+$ && "${OCI_HOST}" =~ ^[a-zA-Z0-9_.:-]+$ ]] || exit 64
@@ -25,14 +25,10 @@ SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-
 [[ -z "${SSH_KEY}" ]] || SSH_OPTS+=(-i "${SSH_KEY}")
 
 if [[ "${MODE}" == status ]]; then
-  PROD_JSON="$(ssh "${SSH_OPTS[@]}" "${OCI_USER}@${OCI_HOST}" \
-    "if sudo -n test -x /opt/chessalive-release-tools/single_slot_controller.py; then
-       sudo -n env REMOTE_ROOT='${REMOTE_ROOT}' SERVICE='${SERVICE}' HEALTH_URL='${HEALTH_URL}' python3 /opt/chessalive-release-tools/single_slot_controller.py status
-     elif sudo -n test -f /opt/chessalive-release-tools/runtime_transaction.py; then
-       sudo -n python3 /opt/chessalive-release-tools/runtime_transaction.py status
-     else
-       printf '%s\n' '{\"available\":false,\"reason\":\"no_complete_fallback\",\"current\":null,\"previous\":null}'
-     fi" 2>/dev/null || printf '%s\n' '{"available":false,"reason":"mumbai_unreachable","current":null,"previous":null}')"
+  printf -v status_cmd 'sudo -n env MODE=status REMOTE_ROOT=%q SERVICE=%q HEALTH_URL=%q HEALTH_RETRIES=%q HEALTH_INTERVAL=%q bash -s' \
+    "${REMOTE_ROOT}" "${SERVICE}" "${HEALTH_URL}" "${HEALTH_RETRIES}" "${HEALTH_INTERVAL}"
+  PROD_JSON="$(ssh "${SSH_OPTS[@]}" "${OCI_USER}@${OCI_HOST}" "${status_cmd}" < "${CI_ROOT}/release/runtime-transaction.sh" 2>/dev/null \
+    || printf '%s\n' '{"available":false,"reason":"mumbai_unreachable","current":null,"previous":null}')"
 
   python3 - "${PROD_JSON}" "${REMOTE_ROOT}" <<'PY_MERGE'
 import json, subprocess, sys, urllib.request
@@ -65,7 +61,9 @@ rel_id = pp.get("id") if pp else None
 rel_dir = releases / rel_id if rel_id else None
 manifest = read_json(rel_dir / "manifest.json") if rel_dir else {}
 complete = bool(rel_dir and (rel_dir / "chessd").is_file() and (manifest.get("complete") is True or (rel_dir / "web" / "index.html").is_file()))
-build = manifest.get("build") if isinstance(manifest.get("build"), dict) and manifest.get("build") else {k: manifest.get(k) for k in ("commitHash", "commitMessage", "commitDate", "version") if manifest.get(k) is not None}
+build = manifest.get("build") if isinstance(manifest.get("build"), dict) and manifest.get("build") else {
+    k: manifest.get(k) for k in ("commitHash", "commitMessage", "commitDate", "version") if manifest.get(k) is not None
+}
 
 sys_active = "inactive"
 mem_bytes = None
@@ -142,13 +140,16 @@ fi
 source "${CI_ROOT}/release/progress.sh"
 ROLLBACK_PROGRESS_LOG="$(mktemp "${TMPDIR:-/tmp}/chessalive-rollback-progress.XXXXXX")"
 rollback_exit() {
-  local status="$?"
-  progress_adopt_log "${ROLLBACK_PROGRESS_LOG}"
-  rm -f "${ROLLBACK_PROGRESS_LOG}"
+  local status=$?
+  if [[ -f "${ROLLBACK_PROGRESS_LOG}" ]]; then
+    progress_adopt_log "${ROLLBACK_PROGRESS_LOG}"
+    rm -f "${ROLLBACK_PROGRESS_LOG}"
+  fi
   progress_on_exit "${status}"
 }
 trap rollback_exit EXIT
 
-printf -v remote_cmd 'sudo -n env REMOTE_ROOT=%q SERVICE=%q HEALTH_URL=%q HEALTH_RETRIES=%q HEALTH_INTERVAL=%q CHESSALIVE_PROGRESS=%q python3 /opt/chessalive-release-tools/single_slot_controller.py rollback' \
+progress_mark rollback_prepare running
+printf -v remote_cmd 'sudo -n env MODE=rollback REMOTE_ROOT=%q SERVICE=%q HEALTH_URL=%q HEALTH_RETRIES=%q HEALTH_INTERVAL=%q CHESSALIVE_PROGRESS=%q bash -s' \
   "${REMOTE_ROOT}" "${SERVICE}" "${HEALTH_URL}" "${HEALTH_RETRIES}" "${HEALTH_INTERVAL}" "${CHESSALIVE_PROGRESS:-}"
-ssh "${SSH_OPTS[@]}" "${OCI_USER}@${OCI_HOST}" "${remote_cmd}" | tee "${ROLLBACK_PROGRESS_LOG}"
+ssh "${SSH_OPTS[@]}" "${OCI_USER}@${OCI_HOST}" "${remote_cmd}" < "${CI_ROOT}/release/runtime-transaction.sh" | tee "${ROLLBACK_PROGRESS_LOG}"

@@ -140,12 +140,18 @@ class Platform:
             "CHESSALIVE_WEB_ROOT": directory / "web",
             "CHESSALIVE_UPLOAD_DIR": self.root / "data/uploads",
             "CHESSALIVE_DARE_UPLOAD_DIR": self.root / "data/uploads",
-            "CHESSALIVE_ORACLE_POOL": int(os.environ.get("CHESSALIVE_ORACLE_POOL", 8)),
+            "CHESSALIVE_ORACLE_POOL": int(os.environ.get("CHESSALIVE_ORACLE_POOL", 14)),
             "CHESSALIVE_DB_BACKGROUND_MAX": int(os.environ.get("CHESSALIVE_DB_BACKGROUND_MAX", 2)),
-            "CHESSALIVE_KV_CACHE_TTL_MS": int(os.environ.get("CHESSALIVE_KV_CACHE_TTL_MS", 5000)),
-            "CHESSALIVE_KV_CACHE_MAX_ENTRIES": int(os.environ.get("CHESSALIVE_KV_CACHE_MAX_ENTRIES", 16384)),
-            "CHESSALIVE_STOCKFISH_POOL": int(os.environ.get("CHESSALIVE_STOCKFISH_POOL", 4)),
-            "CHESSALIVE_COACH5_ENGINE_POOL": int(os.environ.get("CHESSALIVE_COACH5_ENGINE_POOL", 4)),
+            "CHESSALIVE_KV_CACHE_TTL_MS": int(os.environ.get("CHESSALIVE_KV_CACHE_TTL_MS", 60000)),
+            "CHESSALIVE_KV_CACHE_MAX_ENTRIES": int(os.environ.get("CHESSALIVE_KV_CACHE_MAX_ENTRIES", 65536)),
+            "CHESSALIVE_WRITE_BEHIND_FLUSH_MS": int(os.environ.get("CHESSALIVE_WRITE_BEHIND_FLUSH_MS", 2000)),
+            "CHESSALIVE_MAX_ACTIVE_ROOMS": int(os.environ.get("CHESSALIVE_MAX_ACTIVE_ROOMS", 50000)),
+            "CHESSALIVE_WS_MAX_TOTAL": int(os.environ.get("CHESSALIVE_WS_MAX_TOTAL", 200000)),
+            "CHESSALIVE_SESSION_CACHE_TTL_MS": int(os.environ.get("CHESSALIVE_SESSION_CACHE_TTL_MS", 300000)),
+            "CHESSALIVE_RELAY_MODE": 0,
+            "CHESSALIVE_STOCKFISH_POOL": int(os.environ.get("CHESSALIVE_STOCKFISH_POOL", 1)),
+            "CHESSALIVE_COACH5_ENGINE_POOL": int(os.environ.get("CHESSALIVE_COACH5_ENGINE_POOL", 1)),
+            "GOMEMLIMIT": os.environ.get("CHESSALIVE_SLOT_GOMEMLIMIT", "8GiB"),
             "CHESSALIVE_RELEASE_CONTROL_SOCKET": RUN / (slot + ".sock"),
             "CHESSALIVE_RELEASE_STANDBY": 1,
             "CHESSALIVE_RELEASE_ID": release["id"],
@@ -621,7 +627,7 @@ class Platform:
                 "maxPods": oke_hpa["maxPods"] if oke_hpa else 8,
                 "currentPods": oke_hpa["currentPods"] if oke_hpa else len(active_pods),
                 "desiredPods": oke_hpa["desiredPods"] if oke_hpa else len(active_pods),
-                "oraclePoolPerPod": int(os.environ.get("CHESSALIVE_ORACLE_POOL", 8)),
+                "oraclePoolPerPod": int(os.environ.get("CHESSALIVE_ORACLE_POOL", 14)),
                 "backgroundMaxPerPod": int(os.environ.get("CHESSALIVE_DB_BACKGROUND_MAX", 2)),
                 "kvCacheTtlMs": int(os.environ.get("CHESSALIVE_KV_CACHE_TTL_MS", 5000)),
             },
@@ -897,7 +903,11 @@ def prepare_environment(stage):
 
 def stage_release(platform, stage, slot, archive=True):
     metadata = read_json(stage / "release.json")
-    release_id = "release-" + time.strftime("%Y%m%dt%H%M%Sz", time.gmtime()) + "-" + secrets.token_hex(3)
+    requested_id = str(metadata.get("releaseId") or "").strip()
+    if re.fullmatch(r"release-[a-z0-9._-]+", requested_id) and not (platform.releases / requested_id).exists():
+        release_id = requested_id
+    else:
+        release_id = "release-" + time.strftime("%Y%m%dt%H%M%Sz", time.gmtime()) + "-" + secrets.token_hex(3)
     port = 8083 if slot == "preprod" else (8081 if slot == "blue" else 8082)
     release = {"id": release_id, "slot": slot, "port": port, "protocol": 1}
     directory = platform.release_dir(release)
