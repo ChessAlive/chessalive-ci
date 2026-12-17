@@ -54,7 +54,7 @@ function runCollector(command, args, input, { timeoutMs = 8000, cloud = false } 
 export function createResourceMonitor({ enabled = true, remoteHost, remoteUser = 'ubuntu', remoteKey, intervalMs = 10000, cloudEnabled = true, cloudIntervalMs = 300000 } = {}) {
   const sampleIntervalMs = Math.max(5000, Math.min(60000, Number(intervalMs) || 10000));
   const hosts = [
-    { id: 'hyderabad', label: 'Hyderabad', role: 'Build host', status: 'loading', checkedAt: null, error: null, snapshot: null },
+    { id: 'hyderabad', label: 'Hyderabad', role: 'Build & Pre-Prod host', status: 'loading', checkedAt: null, error: null, snapshot: null },
     { id: 'mumbai', label: 'Mumbai', role: 'Production host', status: 'loading', checkedAt: null, error: null, snapshot: null },
   ];
   const providerIntervalMs = Math.max(60000, Math.min(3600000, Number(cloudIntervalMs) || 300000));
@@ -77,7 +77,7 @@ export function createResourceMonitor({ enabled = true, remoteHost, remoteUser =
         try {
           const options = { timeoutMs: 45000, cloud: true };
           host.snapshot = host.id === 'hyderabad'
-            ? await runCollector('python3', [cloudCollectorPath], undefined, options)
+            ? await runCollector('/opt/oci-cli-venv/bin/python3', [cloudCollectorPath], undefined, options)
             : await runCollector('ssh', remoteArgs('/opt/oci-cli-venv/bin/python3 -'), cloudCollector, options);
           host.checkedAt = new Date().toISOString(); host.status = 'available'; host.error = null;
         } catch (error) { host.status = 'unavailable'; host.error = error.message; }

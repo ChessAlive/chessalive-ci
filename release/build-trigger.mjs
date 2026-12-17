@@ -26,7 +26,7 @@ const host = process.env.BUILD_TRIGGER_HOST || "0.0.0.0";
 const port = Number(process.env.BUILD_TRIGGER_PORT || 8787);
 const basicPassword = process.env.BUILD_TRIGGER_TOKEN || "";
 const productionUrl = (process.env.PUBLIC_URL || "https://chessalive.com").replace(/\/$/, "");
-const preprodUrl = (process.env.PREPROD_URL || "https://preprod.129-225-116-198.sslip.io").replace(/\/$/, "");
+const preprodUrl = (process.env.PREPROD_URL || "https://preprod.140-245-196-206.sslip.io").replace(/\/$/, "");
 const defaultDeployTarget = (process.env.BUILD_DEPLOY_TARGET || "preprod").trim().toLowerCase() === "prod" ? "prod" : "preprod";
 const gitUrl = (process.env.BUILD_GIT_URL || "https://github.com/ChessAlive/ChessAlive").replace(/\/$/, "");
 let commitHash = process.env.BUILD_COMMIT_HASH || "unknown";

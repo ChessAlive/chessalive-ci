@@ -75,8 +75,13 @@ die() { printf '\n\033[31m✖ %s\033[0m\n' "$*" >&2; exit 1; }
 # ── Preflight ────────────────────────────────────────────────────────────────────────────────────
 say "Preflight"
 remote true || die "cannot ssh to ${OCI_USER}@${OCI_HOST}"
-remote "sudo -n test -f /etc/systemd/system/chessd.service" \
-  || die "The production service has not been provisioned on this host."
+if [[ "${DEPLOY_TARGET}" == "preprod" ]]; then
+  remote "sudo -n test -f /etc/systemd/system/chessd-preprod.service" \
+    || die "The pre-prod service has not been provisioned on this host."
+else
+  remote "sudo -n test -f /etc/systemd/system/chessd.service" \
+    || die "The production service has not been provisioned on this host."
+fi
 # A deploy that lands on a box with no env file starts a server with no database and no session
 # secret — it would boot, pass /health, and quietly serve a broken app.
 remote "sudo -n test -s /etc/chessalive.env" \
@@ -132,7 +137,7 @@ done
 for name in chessgate.service chessalive-runtime.conf; do
   copy_to_host "${CI_ROOT}/production/${name}" "${STAGE}/${name}"
 done
-if [[ -f "${CI_ROOT}/production/chessd-preprod.service" ]]; then
+if [[ "${PREPROD_LOCAL:-no}" != yes && -f "${CI_ROOT}/production/chessd-preprod.service" ]]; then
   copy_to_host "${CI_ROOT}/production/chessd-preprod.service" "${STAGE}/chessd-preprod.service"
 fi
 
@@ -214,7 +219,7 @@ if [[ "${DEPLOY_TARGET}" == "preprod" ]]; then
   remote "systemctl is-active chessd-preprod"
   remote "curl -fsS --max-time 10 http://127.0.0.1:8083/version 2>/dev/null || true"
   echo
-  echo "${PREPROD_URL:-https://preprod.129-225-116-198.sslip.io}"
+  echo "${PREPROD_URL:-https://preprod.140-245-196-206.sslip.io}"
   exit 0
 fi
 

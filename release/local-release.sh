@@ -174,7 +174,6 @@ sync_source_checkout() {
     --exclude apps/player-app/dist/ \
     --exclude '/.cache/squoosh-webp-v1/' \
     --exclude '/.cache/web-compression-v1/' \
-    --exclude '/.cache/route-shells-v1/' \
     --exclude '/.cache/tsconfig.player-app.tsbuildinfo' \
     --exclude '/.cache/eslintcache' \
     --exclude 'apps/go-server/chessd-linux-*' \
@@ -438,7 +437,10 @@ if [[ "${SKIP_DEPLOY}" == yes ]]; then
   progress_mark deploy skipped
   progress_mark health skipped
 else
-  if [[ "${DEPLOY_REMOTE}" == yes ]]; then
+  if [[ "${DEPLOY_TARGET}" == "preprod" && "${PREPROD_LOCAL:-no}" == yes ]]; then
+    say "Deploying (preprod) locally on Hyderabad A1 (isolated from Mumbai production)"
+    env LOCAL_DEPLOY=yes TARGET_ARCH="${BUILD_ARCH}"       DEPLOY_TARGET="${DEPLOY_TARGET}" PREPROD_URL="${PREPROD_URL:-}"       DEPLOY_MODE="${DEPLOY_MODE:-single}"       SKIP_BUILD=yes SKIP_WEB="${SKIP_WEB}"       PUBLIC_URL="${PUBLIC_URL}" SOURCE_ROOT="${SOURCE_DIR}" CI_ROOT="${CI_ROOT_DIR}" "${CI_ROOT_DIR}/release/deploy-chessd.sh"
+  elif [[ "${DEPLOY_REMOTE}" == yes ]]; then
     say "Deploying (${DEPLOY_TARGET}) from this build host to ${DEPLOY_USER}@${DEPLOY_HOST}"
     env LOCAL_DEPLOY=no TARGET_ARCH="${BUILD_ARCH}" OCI_HOST="${DEPLOY_HOST}" OCI_USER="${DEPLOY_USER}" \
       DEPLOY_TARGET="${DEPLOY_TARGET}" PREPROD_URL="${PREPROD_URL:-}" \
