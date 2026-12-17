@@ -126,8 +126,14 @@ rm -f "${WEB_BASELINE}"
 WEB_BASELINE=""
 
 progress_mark promote_verify done
+progress_mark promote_handoff running
 
 # 3. Execute ZERO-DISRUPTION chessgate blue/green live-game handoff on Mumbai
+#    Map runtime_transaction.py's deploy/health markers to the Promote UI's promote_handoff/promote_health IDs.
 printf -v remote_cmd 'sudo -n env MODE=deploy STAGE=%q REMOTE_ROOT=%q SERVICE=%q HEALTH_URL=%q HEALTH_INTERVAL=%q HEALTH_RETRIES=%q SKIP_WEB=no CHESSALIVE_PROGRESS=%q bash -s' \
   "${STAGE}" "${REMOTE_ROOT}" "${SERVICE}" "${HEALTH_URL}" "${HEALTH_INTERVAL}" "${HEALTH_RETRIES}" "${CHESSALIVE_PROGRESS:-}"
-ssh "${SSH_OPTS[@]}" "${OCI_USER}@${OCI_HOST}" "${remote_cmd}" < "${CI_ROOT}/release/runtime-transaction.sh" | tee "${PROMOTE_PROGRESS_LOG}"
+ssh "${SSH_OPTS[@]}" "${OCI_USER}@${OCI_HOST}" "${remote_cmd}" < "${CI_ROOT}/release/runtime-transaction.sh" \
+  | sed -u \
+      -e 's/@@CHESSALIVE_STEP {"id":"deploy"/@@CHESSALIVE_STEP {"id":"promote_handoff"/g' \
+      -e 's/@@CHESSALIVE_STEP {"id":"health"/@@CHESSALIVE_STEP {"id":"promote_health"/g' \
+  | tee "${PROMOTE_PROGRESS_LOG}"
