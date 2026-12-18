@@ -261,10 +261,15 @@ def point_symlinks(rel_dir):
     if (rel_dir / "web").is_dir():
         atomic_symlink(rel_dir / "web", ROOT / "web")
     if (rel_dir / "packages").is_dir():
-        pkg_link = ROOT / "packages"
-        if pkg_link.is_dir() and not pkg_link.is_symlink():
-            shutil.rmtree(pkg_link)
-        atomic_symlink(rel_dir / "packages", pkg_link)
+        pkg_dir = ROOT / "packages"
+        if pkg_dir.is_symlink() or pkg_dir.is_file():
+            pkg_dir.unlink()
+        pkg_dir.mkdir(parents=True, exist_ok=True)
+        if (rel_dir / "packages" / "data").is_dir():
+            data_link = pkg_dir / "data"
+            if data_link.exists() and not data_link.is_symlink() and data_link.is_dir():
+                shutil.rmtree(data_link)
+            atomic_symlink(rel_dir / "packages" / "data", data_link)
     sub_dir = Path("/etc/chessalive-subdomains")
     if sub_dir.is_dir():
         for html in ("academies.html", "academies-demo.html"):

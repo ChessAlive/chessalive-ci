@@ -94,9 +94,16 @@ if sys_active == "active":
 
 prod_cur = prod.get("current") or {}
 prod_rel_id = prod_cur.get("releaseId") or prod_cur.get("id")
+if not prod_rel_id:
+    pods = (prod.get("topology") or {}).get("pods") or []
+    active_pod = next((p for p in pods if p.get("role") == "active"), None) or next((p for p in pods if p.get("writer") is True), None)
+    if active_pod:
+        prod_rel_id = active_pod.get("releaseId")
+needs_recovery = prod.get("reason") == "recovery_required"
 in_sync = bool(rel_id and prod_rel_id and rel_id == prod_rel_id)
-promotable = bool(complete and healthy and not in_sync)
+promotable = bool(complete and healthy and not in_sync and not needs_recovery)
 reason = (
+    "recovery_required" if needs_recovery else
     "ready_to_promote" if promotable else
     "already_live" if (in_sync and complete) else
     "no_preprod_release" if not rel_id else

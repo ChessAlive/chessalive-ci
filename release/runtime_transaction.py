@@ -228,21 +228,33 @@ class Platform:
         directory = self.release_dir(release)
         for name, target in (("bin/chessd", "chessd"), ("bin/chessd-migrate", "chessd-migrate"), ("web", "web"), ("packages/data", "packages/data")):
             path = self.root / name
-            if path.is_symlink() or path.is_file():
-                path.unlink()
-            elif path.exists():
-                shutil.rmtree(path)
+            ancestors = []
+            cur = path.parent
+            while cur != self.root and cur != cur.parent:
+                ancestors.append(cur)
+                cur = cur.parent
+            for ancestor in reversed(ancestors):
+                if ancestor.is_symlink() or ancestor.is_file():
+                    ancestor.unlink()
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.symlink_to(directory / target)
+            if path.exists() and not path.is_symlink() and path.is_dir():
+                shutil.rmtree(path)
+            tmp = path.parent / f".{path.name}.new.{os.getpid()}"
+            tmp.unlink(missing_ok=True)
+            tmp.symlink_to(directory / target)
+            os.replace(tmp, path)
         subdomain_dir = Path("/etc/chessalive-subdomains")
         if self.root == ROOT and subdomain_dir.is_dir():
             for page in ("academies.html", "academies-demo.html"):
                 target_page = directory / "web" / page
                 link_path = subdomain_dir / page
                 if target_page.is_file():
-                    if link_path.is_symlink() or link_path.is_file():
-                        link_path.unlink()
-                    link_path.symlink_to(target_page)
+                    if link_path.exists() and not link_path.is_symlink() and link_path.is_dir():
+                        shutil.rmtree(link_path)
+                    tmp = subdomain_dir / f".{page}.new.{os.getpid()}"
+                    tmp.unlink(missing_ok=True)
+                    tmp.symlink_to(target_page)
+                    os.replace(tmp, link_path)
 
     def complete(self, current, candidate):
         state = read_json(self.state_file)
@@ -730,7 +742,12 @@ class Platform:
     def status(self, busy=False):
         state = read_json(self.state_file)
         current, previous = state.get("current"), state.get("previous")
-        info = lambda item: public_info(read_json(self.release_dir(item) / "manifest.json")) if item else None
+        def info(item):
+            if not item:
+                return None
+            data = public_info(read_json(self.release_dir(item) / "manifest.json"))
+            data["releaseId"] = item.get("id")
+            return data
         complete = previous and read_json(self.release_dir(previous) / "manifest.json").get("complete") is True
         pending = self.journal.exists()
         compatible = complete and previous.get("protocol") == 1
