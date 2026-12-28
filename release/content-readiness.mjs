@@ -106,60 +106,103 @@ export async function verifyContent({ sourceRoot, publicUrl, fetchImpl = fetch }
   return { revision: prod.appStateRevision, worlds: slices.length, models: uploads.length };
 }
 
+/** Every /uploads path written anywhere in a document. */
+const uploadsIn = document => new Set(JSON.stringify(document).match(/\/uploads\/[A-Za-z0-9][A-Za-z0-9._\/-]*/g) ?? []);
+
 /**
- * For a build that will not publish (Pre-Prod): every file the content needs is either served by
- * production already, or is in object storage with the committed checksum, ready for Promote.
+ * Run the release's own gate and catalog merge, the ones the publisher runs, against production
+ * as it will look once every file in `files` is installed. Returns the merge report, or null when
+ * publishing would write nothing.
  */
-export async function verifyPublishable({ sourceRoot, publicUrl, assetsOrigin = ASSETS_ORIGIN, fetchImpl = fetch }) {
-  const { slices, movements } = await loadSource(sourceRoot);
+async function plannedPublish(sourceRoot, prod, files) {
+  const root = resolve(sourceRoot);
+  const work = await mkdtemp(join(tmpdir(), 'chessalive-merge-'));
+  const run = (script, ...args) => promisify(execFile)(process.execPath, [join(root, 'scripts/content', script), ...args],
+    { cwd: root, maxBuffer: 16 * 1024 * 1024 });
+  try {
+    const catalog = join(work, 'prod.json');
+    const inventory = join(work, 'inventory.txt');
+    await writeFile(catalog, JSON.stringify(prod));
+    await writeFile(inventory, [...new Set([...files, ...uploadsIn(prod)])]
+      .map(path => path.replace(/^\/uploads\//, '')).sort().join('\n') + '\n');
+    await run('verify.mjs', '--inventory', inventory);
+    try {
+      return (await run('merge-catalog.mjs', catalog, inventory, join(work, 'merged.json'))).stdout || 'catalog changes';
+    } catch (error) {
+      if (error.code === 3) return null;
+      throw error;
+    }
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+}
+
+async function sha256Of(response) {
+  const hash = createHash('sha256');
+  for await (const chunk of response.body) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+/**
+ * For a build that will not publish (Pre-Prod): everything Promote's publisher will insist on.
+ * Every listed or referenced file is live with the committed bytes, or is in object storage with
+ * them, and the release's own gate and merge accept the result. Live names never change bytes,
+ * so names already proven are remembered in `verifiedFile`.
+ */
+export async function verifyPublishable({ sourceRoot, publicUrl, assetsOrigin = ASSETS_ORIGIN, verifiedFile, fetchImpl = fetch }) {
+  const { slices } = await loadSource(sourceRoot);
   const base = new URL(publicUrl);
   const prod = await liveCatalog(base, fetchImpl);
-  const { issues, uploads } = requiredContent(prod, slices, movements);
   const manifest = await readFile(resolve(sourceRoot, 'content/uploads/SHA256SUMS'), 'utf8');
   const sums = new Map(manifest.split('\n').filter(Boolean).map(line => {
     const match = /^([0-9a-f]{64})  ([A-Za-z0-9][A-Za-z0-9._\/-]*)$/.exec(line);
     if (!match || match[2].includes('..')) throw new Error(`Malformed SHA256SUMS line: ${line}`);
     return [`/uploads/${match[2]}`, match[1]];
   }));
+  let proven = new Set();
+  if (verifiedFile) {
+    try { proven = new Set(JSON.parse(await readFile(verifiedFile, 'utf8'))); } catch { /* first run */ }
+  }
+  const available = [];
   const pending = [];
-  await eachOf([...new Set([...uploads, ...sums.keys()])].sort(), 4, async path => {
-    if ((await served(base, path, fetchImpl)).ok) return;
-    if (!sums.has(path)) throw new Error(`${path} is not live and not listed in SHA256SUMS, so it cannot be published`);
-    const stored = await fetchImpl(`${assetsOrigin}${path}`, { signal: AbortSignal.timeout(120000) });
+  const slow = () => AbortSignal.timeout(180000);
+  await eachOf([...new Set([...uploadsIn(slices), ...sums.keys()])].sort(), 4, async path => {
+    const want = sums.get(path);
+    if ((await served(base, path, fetchImpl)).ok) {
+      if (want && !proven.has(`${want} ${path}`)) {
+        const live = await fetchImpl(new URL(path, base), { signal: slow() });
+        if (!live.ok) throw new Error(`Cannot read the live file ${path} (HTTP ${live.status})`);
+        if (await sha256Of(live) !== want)
+          throw new Error(`${path} is already live with other bytes. File names never change content; ship it under a new version.`);
+        proven.add(`${want} ${path}`);
+      }
+      available.push(path);
+      return;
+    }
+    if (!want) throw new Error(`${path} is not live and not listed in SHA256SUMS, so it cannot be published`);
+    const stored = await fetchImpl(`${assetsOrigin}${path}`, { signal: slow() });
     if (!stored.ok) throw new Error(`${path} is not live and not in object storage (HTTP ${stored.status}). Upload it first.`);
-    const digest = createHash('sha256').update(Buffer.from(await stored.arrayBuffer())).digest('hex');
-    if (digest !== sums.get(path)) throw new Error(`${path} in object storage differs from SHA256SUMS`);
+    if (await sha256Of(stored) !== want) throw new Error(`${path} in object storage differs from SHA256SUMS`);
     pending.push(path);
+    available.push(path);
   });
-  return { revision: prod.appStateRevision, mismatches: issues.length, pending: pending.sort() };
+  if (verifiedFile) {
+    try { await writeFile(verifiedFile, JSON.stringify([...proven].sort())); } catch { /* only a cache */ }
+  }
+  const plan = await plannedPublish(sourceRoot, prod, available);
+  return { revision: prod.appStateRevision, pending: pending.sort(), plan };
 }
 
-/** True when the publisher itself would write nothing: its own merge of this content is a no-op. */
+/** True when the publisher itself would write nothing: files live and its merge a no-op. */
 export async function isPublished({ sourceRoot, publicUrl, fetchImpl = fetch }) {
-  const { slices, movements } = await loadSource(sourceRoot);
-  const prod = await liveCatalog(new URL(publicUrl), fetchImpl);
-  const { issues, uploads } = requiredContent(prod, slices, movements);
-  if (issues.length) return false;
+  const { slices } = await loadSource(sourceRoot);
   const base = new URL(publicUrl);
+  const prod = await liveCatalog(base, fetchImpl);
+  const paths = [...uploadsIn(slices)];
   let missing = false;
-  await eachOf(uploads, 6, async path => { if (!(await served(base, path, fetchImpl)).ok) missing = true; });
+  await eachOf(paths, 6, async path => { if (!(await served(base, path, fetchImpl)).ok) missing = true; });
   if (missing) return false;
-  const work = await mkdtemp(join(tmpdir(), 'chessalive-merge-'));
-  try {
-    const catalog = join(work, 'prod.json');
-    const inventory = join(work, 'inventory.txt');
-    await writeFile(catalog, JSON.stringify(prod));
-    await writeFile(inventory, uploads.map(path => path.replace(/^\/uploads\//, '')).join('\n'));
-    await promisify(execFile)(process.execPath,
-      [resolve(sourceRoot, 'scripts/content/merge-catalog.mjs'), catalog, inventory, join(work, 'merged.json')],
-      { env: { ...process.env, CA_ROOT: resolve(sourceRoot) }, maxBuffer: 16 * 1024 * 1024 });
-    return false; // exit 0: the merge would change the live catalog
-  } catch (error) {
-    if (error.code === 3) return true;
-    throw error;
-  } finally {
-    await rm(work, { recursive: true, force: true });
-  }
+  return await plannedPublish(sourceRoot, prod, paths) === null;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
@@ -172,11 +215,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
       }
     } else if (process.env.CONTENT_PENDING_OK === 'yes') {
       const sourceRoot = resolve(options.sourceRoot);
-      await promisify(execFile)(process.execPath, [resolve(sourceRoot, 'scripts/content/verify.mjs')], { maxBuffer: 16 * 1024 * 1024 });
-      const result = await verifyPublishable(options);
-      console.log(result.mismatches || result.pending.length
-        ? `Content is ready to publish: ${result.pending.length} new files in storage, ${result.mismatches} catalog entries change at Promote. Pre-Prod still shows the current pieces.`
-        : `Content readiness passed: revision ${result.revision} already live`);
+      const result = await verifyPublishable({ ...options, sourceRoot, verifiedFile: process.env.CONTENT_VERIFIED_FILE });
+      if (!result.plan && !result.pending.length) {
+        console.log(`Content readiness passed: revision ${result.revision} already live`);
+      } else {
+        const lines = (result.plan ?? '').split('\n').filter(Boolean);
+        const detail = lines.filter(line => line.startsWith('  '));
+        console.log([...lines.filter(line => !line.startsWith('  ')), ...detail.slice(0, 20),
+          ...(detail.length > 20 ? [`  … ${detail.length - 20} more`] : [])].join('\n'));
+        console.log(`PROMOTE WILL PUBLISH: ${result.pending.length} new files, and the catalog changes above. Pre-Prod still shows the current pieces.`);
+      }
     } else {
       const result = await verifyContent(options);
       console.log(`Content readiness passed: revision ${result.revision}, ${result.worlds} worlds, ${result.models} required models publicly available`);

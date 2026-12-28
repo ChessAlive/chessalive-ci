@@ -430,7 +430,8 @@ if [[ "${SKIP_DEPLOY}" != yes ]]; then
   content_pending_ok=no
   [[ "${DEPLOY_TARGET}" == preprod && "${SKIP_CONTENT}" == yes ]] && content_pending_ok=yes
   step_run content_readiness env SOURCE_ROOT="${SOURCE_DIR}" PUBLIC_URL="${PUBLIC_URL}" \
-    CONTENT_PENDING_OK="${content_pending_ok}" node "${CI_ROOT_DIR}/release/content-readiness.mjs"
+    CONTENT_PENDING_OK="${content_pending_ok}" \
+    CONTENT_VERIFIED_FILE="${CI_ROOT_DIR}/.state/content-verified.json" node "${CI_ROOT_DIR}/release/content-readiness.mjs"
 else
   progress_mark content_readiness skipped
 fi

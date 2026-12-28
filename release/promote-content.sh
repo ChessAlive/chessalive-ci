@@ -21,6 +21,9 @@ commit="$(node -e 'const m = JSON.parse(require("fs").readFileSync(process.argv[
 work="$(mktemp -d "${TMPDIR:-/tmp}/chessalive-content.XXXXXX")"
 trap 'rm -rf "${work}"' EXIT
 mkdir "${work}/source"
+if [[ -n "${SOURCE_SSH_KEY:-}" ]]; then
+  export GIT_SSH_COMMAND="ssh -i ${SOURCE_SSH_KEY} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+fi
 git -C "${SOURCE_ROOT}" cat-file -e "${commit}^{commit}" 2>/dev/null \
   || git -C "${SOURCE_ROOT}" fetch --quiet --depth=1 origin "${commit}" \
   || die "cannot fetch the release commit ${commit}"

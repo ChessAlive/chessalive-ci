@@ -30,6 +30,17 @@ async function source(t) {
   await put(root, 'content/catalog.config.json', JSON.stringify({ sets: [{ animationSetId: 'motions' }] }));
   await put(root, 'content/catalog/motions.json', JSON.stringify(slice));
   await put(root, 'content/uploads/SHA256SUMS', `${sum}  king.v2.glb\n`);
+  // Stand-ins for the app's gate and merge: the gate wants every model in the inventory.
+  await put(root, 'scripts/content/verify.mjs', `
+    import { readFileSync } from 'node:fs';
+    const have = new Set(readFileSync(process.argv[3], 'utf8').split('\\n'));
+    const slice = JSON.parse(readFileSync('content/catalog/motions.json', 'utf8'));
+    for (const clip of slice.animationClips) if (!have.has(clip.sourceGlbPath.slice(9))) process.exit(1);`);
+  await put(root, 'scripts/content/merge-catalog.mjs', `
+    import { readFileSync } from 'node:fs';
+    const live = readFileSync(process.argv[2], 'utf8');
+    if (live.includes('king.v2.glb')) process.exit(3);
+    console.log('family motions: 0 REMOVED');`);
   return root;
 }
 
@@ -47,7 +58,27 @@ const publishable = (sourceRoot, stored) => verifyPublishable({
 });
 
 test('Pre-Prod accepts unpublished content whose files are in storage with the committed checksum', async t => {
-  assert.deepEqual(await publishable(await source(t), bytes), { revision: 7, mismatches: 2, pending: ['/uploads/king.v2.glb'] });
+  assert.deepEqual(await publishable(await source(t), bytes),
+    { revision: 7, pending: ['/uploads/king.v2.glb'], plan: 'family motions: 0 REMOVED\n' });
+});
+
+test('Pre-Prod rejects a live name whose committed bytes differ, and reads a proven file only once', async t => {
+  const root = await source(t);
+  const verifiedFile = join(root, 'verified.json');
+  let downloads = 0;
+  const run = served => verifyPublishable({
+    sourceRoot: root, publicUrl: 'https://site.test', assetsOrigin: 'https://bucket.test', verifiedFile,
+    fetchImpl: async (url, options = {}) => {
+      if (String(url).endsWith('/catalog/state')) return Response.json({ ...slice, appStateRevision: 7 });
+      if (options.method === 'HEAD') return new Response(null, { headers: { 'content-type': 'model/gltf-binary', 'content-length': '9' } });
+      downloads += 1;
+      return new Response(served);
+    },
+  });
+  await assert.rejects(run('other bytes'), /already live with other bytes/);
+  assert.deepEqual(await run(bytes), { revision: 7, pending: [], plan: null });
+  await run(bytes);
+  assert.equal(downloads, 2);
 });
 
 test('Pre-Prod rejects a file that was never uploaded, or uploaded with other bytes', async t => {
