@@ -126,6 +126,12 @@ rm -f "${WEB_BASELINE}"
 WEB_BASELINE=""
 
 progress_mark promote_verify done
+
+# New pieces must be live before the site switches to the code that names them.
+progress_mark promote_content running
+env CI_ROOT="${CI_ROOT}" SOURCE_ROOT="${SOURCE_ROOT}" OCI_HOST="${OCI_HOST}" OCI_USER="${OCI_USER}" \
+  SSH_KEY="${SSH_KEY}" bash "${CI_ROOT}/release/promote-content.sh" "${REL_DIR}"
+progress_mark promote_content done
 progress_mark promote_handoff running
 
 # 3. Execute ZERO-DISRUPTION chessgate blue/green live-game handoff on Mumbai

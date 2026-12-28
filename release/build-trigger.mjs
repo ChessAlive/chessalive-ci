@@ -70,6 +70,7 @@ const rollbackSteps = () => [
 ].map(([id, label, detail]) => ({ id, label, detail, status: 'pending', startedAt: null, finishedAt: null, durationMs: null, peakRssBytes: null }));
 const promoteSteps = () => [
   ['promote_verify', 'Verify Pre-Prod build', 'Confirm SHA-256 manifest, route shells, and compatibility archive'],
+  ['promote_content', 'Publish new pieces', 'Publish new models and motions from the approved build; nothing to do when unchanged'],
   ['promote_handoff', 'Promote to Production', 'Zero-disruption chessgate handoff to the free production slot'],
   ['promote_health', 'Verify production', 'Check gateway health, switch active slot, and retain rollback'],
 ].map(([id, label, detail]) => ({ id, label, detail, status: 'pending', startedAt: null, finishedAt: null, durationMs: null, peakRssBytes: null }));

@@ -426,8 +426,11 @@ fi
 # exact required motions, bodies and cast bindings are already publicly available.
 # A healthy app process alone does not prove that capture previews can play.
 if [[ "${SKIP_DEPLOY}" != yes ]]; then
+  # Pre-Prod never publishes (Promote does), so new content only has to be ready to publish.
+  content_pending_ok=no
+  [[ "${DEPLOY_TARGET}" == preprod && "${SKIP_CONTENT}" == yes ]] && content_pending_ok=yes
   step_run content_readiness env SOURCE_ROOT="${SOURCE_DIR}" PUBLIC_URL="${PUBLIC_URL}" \
-    node "${CI_ROOT_DIR}/release/content-readiness.mjs"
+    CONTENT_PENDING_OK="${content_pending_ok}" node "${CI_ROOT_DIR}/release/content-readiness.mjs"
 else
   progress_mark content_readiness skipped
 fi

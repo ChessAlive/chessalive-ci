@@ -123,6 +123,15 @@ reports that status, and does not invent unavailable entitlement balances.
 
 ## Safety boundary
 
+**Pre-Prod and Promote.** A Pre-Prod build never writes to production, so it cannot publish.
+Its content gate instead requires every file to be live already, or to be in the assets bucket
+with the committed checksum, and the content gate script of the app to pass. Pre-Prod keeps
+showing the current pieces. **Promote** publishes the content of the approved release's own commit
+(`release/promote-content.sh`), before the site switches to the new code; when production already
+carries it, nothing is written. If a promotion fails after publishing, the new content stays
+published with the previous code; old files are never pruned there, and Rollback does not revert
+the catalog.
+
 `Release Now` performs code install, tests, ARM64 compilation, web build, a connection-preserving
 application handoff, and Mumbai readiness checks. It does not publish content or run standalone
 database migrations. One complete compatible previous release supports the console Rollback
