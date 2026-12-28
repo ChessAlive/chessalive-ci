@@ -771,7 +771,7 @@ function dashboardClient() {
     $('monitorTime').textContent = monitor.checkedAt ? 'Last checked ' + date(monitor.checkedAt) + ' · hourly' : 'Checks run every hour';
     const notifications = data.notifications || {};
     pill($('mailStatus'), notifications.configured ? 'green' : 'orange', notifications.configured ? 'Connected' : 'Not configured');
-    $('mailNote').textContent = notifications.configured ? (notifications.provider || 'Email') + ' delivers release results and production incident alerts.' : 'Email delivery is not configured on this host.';
+    $('mailNote').textContent = notifications.configured ? (notifications.provider || 'Email') + ' delivers sign-in codes, release results and production incident alerts.' + ((notifications.backups || []).length ? ' Backup: ' + notifications.backups.join(', then ') + '.' : '') : 'Email delivery is not configured on this host.';
     $('admins').innerHTML = (data.admins || []).map(email => '<li><span class="admin-dot" aria-hidden="true">@</span>' + safe(email) + '</li>').join('') || '<li>No recipients configured.</li>';
     const log = String(release.log || '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');
     if (lastLog !== log) {

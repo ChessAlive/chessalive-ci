@@ -35,7 +35,7 @@ test('authenticated console measures operations, serializes builds and rollbacks
   try {
     await mkdir(join(root, 'release/branding'), { recursive: true });
     for (const file of ['chessalive-logo.png', 'favicon.png']) await copyFile(new URL('branding/' + file, import.meta.url), join(root, 'release/branding', file));
-    for (const file of ['approvals.mjs', 'build-trigger.mjs', 'build-metrics.mjs', 'dashboard.mjs', 'monitor-policy.mjs', 'resource-monitor.mjs', 'resource-snapshot.py', 'cloud-resource-snapshot.py']) await copyFile(new URL(file, import.meta.url), join(root, 'release', file));
+    for (const file of ['approvals.mjs', 'build-trigger.mjs', 'build-metrics.mjs', 'dashboard.mjs', 'mailer.mjs', 'monitor-policy.mjs', 'resource-monitor.mjs', 'resource-snapshot.py', 'cloud-resource-snapshot.py']) await copyFile(new URL(file, import.meta.url), join(root, 'release', file));
     await writeFile(join(root, 'release/local-release.sh'), `#!/usr/bin/env bash\nset -eu\nprintf 'content-policy=%s\\n' "$SKIP_CONTENT"\nprintf '@@CHESSALIVE_STEP {"id":"web","status":"running"}\\n'\nnode -e 'const bytes=Buffer.alloc(32*1024*1024, 1);setTimeout(()=>console.log(bytes.length),2200)'\nprintf '@@CHESSALIVE_STEP {"id":"web","status":"done"}\\n'\n`);
     await writeFile(join(root, 'rollback-status.json'), JSON.stringify({ available: false, reason: 'No complete fallback', current: { commitHash: 'aaaaaaa', commitMessage: 'Current release' } }));
     await writeFile(join(root, 'release/rollback-chessd.sh'), `#!/usr/bin/env bash
@@ -193,7 +193,7 @@ test('enforces individual email OTP login, any 2-of-3 quorum, and Lakshmi veto &
   try {
     await mkdir(join(root, 'release/branding'), { recursive: true });
     for (const file of ['chessalive-logo.png', 'favicon.png']) await copyFile(new URL('branding/' + file, import.meta.url), join(root, 'release/branding', file));
-    for (const file of ['approvals.mjs', 'build-trigger.mjs', 'build-metrics.mjs', 'dashboard.mjs', 'monitor-policy.mjs', 'resource-monitor.mjs', 'resource-snapshot.py', 'cloud-resource-snapshot.py', 'runtime_transaction.py', 'release_store.py', 'handoff.py']) {
+    for (const file of ['approvals.mjs', 'build-trigger.mjs', 'build-metrics.mjs', 'dashboard.mjs', 'mailer.mjs', 'monitor-policy.mjs', 'resource-monitor.mjs', 'resource-snapshot.py', 'cloud-resource-snapshot.py', 'runtime_transaction.py', 'release_store.py', 'handoff.py']) {
       await copyFile(new URL(file, import.meta.url), join(root, 'release', file));
     }
     await writeFile(approvalSecretFile, `${approvalSecret}\n`, { mode: 0o600 });
@@ -390,4 +390,33 @@ PY
     production.close();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('without any mail key the console still asks for an emailed code', { timeout: 20000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ci-no-mail-test-'));
+  let child;
+  try {
+    await mkdir(join(root, 'release/branding'), { recursive: true });
+    for (const file of ['chessalive-logo.png', 'favicon.png']) await copyFile(new URL('branding/' + file, import.meta.url), join(root, 'release/branding', file));
+    for (const file of ['approvals.mjs', 'build-trigger.mjs', 'build-metrics.mjs', 'dashboard.mjs', 'mailer.mjs', 'monitor-policy.mjs', 'resource-monitor.mjs', 'resource-snapshot.py', 'cloud-resource-snapshot.py']) await copyFile(new URL(file, import.meta.url), join(root, 'release', file));
+    child = spawn(process.execPath, [join(root, 'release/build-trigger.mjs')], {
+      env: { PATH: process.env.PATH, BUILD_RESOURCE_MONITOR_ENABLED: 'no', BUILD_TRIGGER_HOST: '127.0.0.1', BUILD_TRIGGER_PORT: '0', BUILD_TRIGGER_TOKEN: 'shared-console-pass', PUBLIC_URL: 'http://127.0.0.1:1', SOURCE_DIR: root, BUILD_STATE_FILE: join(root, '.state/latest-release.json'), PROMOTE_APPROVAL_STATE_FILE: join(root, '.state/promote-approvals.json') },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let text = '';
+    child.stdout.setEncoding('utf8'); child.stdout.on('data', chunk => { text += chunk; });
+    for (let i = 0; i < 100 && !/listening on http:\/\/127.0.0.1:\d+/.test(text); i++) await pause(30);
+    const base = text.match(/listening on (http:\/\/127.0.0.1:\d+)/)?.[1];
+    assert.ok(base, 'server started');
+    const post = (path, body) => fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    assert.equal((await (await fetch(`${base}/api/login/config`)).json()).requireEmailOtp, true);
+    const passwordOnly = await post('/api/login', { password: 'shared-console-pass' });
+    assert.equal(passwordOnly.ok, false);
+    assert.equal(passwordOnly.headers.get('set-cookie'), null);
+    const asked = await post('/api/login/request-otp', { email: 'lakshminathanlaky@gmail.com', password: 'shared-console-pass' });
+    assert.equal(asked.status, 400);
+    const answer = await asked.text();
+    assert.match(answer, /No email provider is configured/);
+    assert.ok(!/\d{6}/.test(answer), 'the code is never handed back');
+  } finally { if (child && child.exitCode === null) { child.kill(); await once(child, 'exit'); } await rm(root, { recursive: true, force: true }); }
 });

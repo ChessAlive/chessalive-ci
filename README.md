@@ -76,9 +76,25 @@ sudo systemctl enable --now chessalive-build-trigger
 
 Set the secret values only in `/etc/chessalive-build.env`, never in Git. At minimum configure
 `BUILD_TRIGGER_TOKEN`, `SOURCE_DIR=/opt/chessalive`, the Mumbai SSH values, and
-`BUILD_ADMIN_EMAILS`. Release and monitoring mail reuse the original ChessAlive Resend credentials
-(`CHESSALIVE_RESEND_API_KEY` and `CHESSALIVE_OTP_FROM`) loaded from `/etc/chessalive.env` on
-Hyderabad. SMTP remains an optional fallback through `BUILD_SMTP_URL`.
+`BUILD_ADMIN_EMAILS`.
+
+### Email
+
+Sign-in codes, release results and monitoring alerts go out through Gmail (`release/mailer.mjs`):
+
+- `BUILD_GMAIL_SENDER`: the Workspace mailbox that sends.
+- `BUILD_GMAIL_KEY_FILE`: the path of the Google service account key that may send as that mailbox,
+  `/etc/chessalive/gmail-service-account.json`, owned by the console's user with mode `0600`.
+
+Keep both out of `/etc/chessalive.env`: Pre-Prod loads that file too, and would start emailing real
+people. Restart the console after a change; it reads the key once, when it starts.
+
+If Gmail does not take an email, Resend sends it (`CHESSALIVE_RESEND_API_KEY` and
+`CHESSALIVE_OTP_FROM` from `/etc/chessalive.env`), then SMTP (`BUILD_SMTP_URL`). Both are optional.
+`journalctl -u chessalive-build-trigger | grep '\[mail\]'` says which one sent a sign-in code.
+
+The emailed code is always asked for unless `BUILD_REQUIRE_EMAIL_OTP=no`. With no working mail
+provider nobody can sign in, so keep one backup until Gmail has been seen to work.
 
 Open `http://<hyderabad-public-ip>:8787/`. The console displays an in-page password screen; no
 browser username/password alert is used. Enter `BUILD_TRIGGER_TOKEN` and the console creates a

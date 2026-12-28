@@ -11,13 +11,14 @@ import { dashboardHtml, loginHtml } from "./dashboard.mjs";
 import { stepTemplate, emptyMetrics, elapsedMs, applyStepEvent, createLineDecoder, parseStepEvent, sampleProcessMemory, recordMemory, finishSteps } from "./build-metrics.mjs";
 import { createApprovalManager, parseApproversConfig, parseQuorumConfig } from "./approvals.mjs";
 
+import { createMailer, stripQuotes } from "./mailer.mjs";
 import { createMonitorIssueReport, MONITOR_INTERVAL_MS, nextMonitorIncidentState } from "./monitor-policy.mjs";
 
 let nodemailer = null;
 try {
   nodemailer = (await import("nodemailer")).default;
 } catch {
-  // SMTP is optional; the original ChessAlive mail path uses Resend's HTTPS API.
+  // SMTP is optional: Gmail and Resend are plain HTTPS.
 }
 
 const root = resolve(import.meta.dirname, "..");
@@ -40,15 +41,10 @@ const admins = (process.env.BUILD_ADMIN_EMAILS || [
   "vinoth121022@gmail.com",
   "avinashr95@gmail.com",
 ].join(",")).split(",").map(value => value.trim()).filter(Boolean);
-const stripQuotes = value => String(value ?? "").trim().replace(/^["']|["']$/g, "").trim();
-const smtpUrl = stripQuotes(process.env.BUILD_SMTP_URL);
-const smtpFrom = stripQuotes(process.env.BUILD_SMTP_FROM) || "ChessAlive Releases <no-reply@chessalive.com>";
-const resendApiKey = stripQuotes(process.env.CHESSALIVE_RESEND_API_KEY);
-const resendFrom = stripQuotes(process.env.CHESSALIVE_OTP_FROM) || smtpFrom;
-const resendApiUrl = stripQuotes(process.env.RESEND_API_URL) || "https://api.resend.com/emails";
-const requireEmailOtp = process.env.BUILD_REQUIRE_EMAIL_OTP === "no"
-  ? false
-  : (process.env.BUILD_REQUIRE_EMAIL_OTP === "yes" || Boolean(resendApiKey || (smtpUrl && nodemailer)));
+const mailer = createMailer({ nodemailer });
+// The emailed code is on unless it is switched off in so many words: a missing mail key must stop
+// sign-in, never turn the check off.
+const requireEmailOtp = process.env.BUILD_REQUIRE_EMAIL_OTP !== "no";
 const requiredApprovers = parseApproversConfig(process.env.PROMOTE_APPROVERS);
 const requiredQuorum = parseQuorumConfig(process.env.PROMOTE_REQUIRED_APPROVALS, requiredApprovers.length);
 const approvalStateFile = process.env.PROMOTE_APPROVAL_STATE_FILE || resolve(root, ".state/promote-approvals.json");
@@ -293,11 +289,9 @@ function publicState(session = null) {
     monitor: { level: state.monitor.level, checkedAt: state.monitor.checkedAt, latencyMs: state.monitor.latencyMs, summary: state.monitor.summary, checks: state.monitor.checks },
     admins,
     notifications: {
-      configured: Boolean(resendApiKey || (smtpUrl && nodemailer)),
-      provider: resendApiKey ? "Resend" : (smtpUrl && nodemailer ? "SMTP" : null),
-      resendConfigured: Boolean(resendApiKey),
-      smtpConfigured: Boolean(smtpUrl && nodemailer),
-      smtpAvailable: Boolean(nodemailer),
+      configured: mailer.providers.length > 0,
+      provider: mailer.providers[0] || null,
+      backups: mailer.providers.slice(1),
     },
   };
 }
@@ -330,22 +324,8 @@ async function sendOtpEmail(approver, code) {
   const subject = `ChessAlive Release Console sign-in code: ${code}`;
   const html = `<!doctype html><html><body style="margin:0;background:#08111f;font-family:Arial,sans-serif;color:#eaf1ff"><div style="max-width:540px;margin:24px auto;padding:30px;background:#111e33;border:1px solid #29415f;border-radius:16px"><div style="font-size:12px;letter-spacing:2px;color:#6ea8ff">CHESSALIVE RELEASE CONSOLE</div><h1 style="margin:14px 0 8px;color:#fff;font-size:22px">Hi ${escapeHtml(approver.name)}, here is your sign-in code</h1><p style="color:#b8c9e5;line-height:1.6">Use this 6-digit one-time code to verify your admin identity and approve Pre-Prod → Production releases. It expires in 10 minutes.</p><div style="margin:22px 0;padding:18px;border-radius:10px;background:#0b1627;border:1px solid #2a4668;text-align:center;font-size:34px;font-weight:700;letter-spacing:8px;color:#c8f1db;font-family:monospace">${escapeHtml(code)}</div><p style="color:#8da6c8;font-size:12px;line-height:1.6">Never share this code with anyone. Any 2 of 3 authorized admins (Lakshmi, Vinoth, Avinash) must verify individually before promoting to Production (Lakshmi also holds release veto &amp; override power).</p></div></body></html>`;
   const text = `Hi ${approver.name},\n\nYour ChessAlive Release Console sign-in code is: ${code}\n\nIt expires in 10 minutes. Never share this code.`;
-  if (resendApiKey) {
-    const response = await fetch(resendApiUrl, {
-      method: "POST",
-      signal: AbortSignal.timeout(10_000),
-      headers: { Authorization: `Bearer ${resendApiKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ from: resendFrom, to: [approver.email], subject, html, text }),
-    });
-    if (!response.ok) throw new Error(`Email delivery failed (Resend ${response.status})`);
-    return true;
-  }
-  if (smtpUrl && nodemailer) {
-    const transporter = nodemailer.createTransport(smtpUrl);
-    await transporter.sendMail({ from: smtpFrom, to: approver.email, subject, text, html });
-    return true;
-  }
-  throw new Error("No email provider is configured to deliver admin verification codes.");
+  const provider = await mailer.send({ to: [approver.email], subject, text, html });
+  console.log(`[mail] Sign-in code sent via ${provider}.`);
 }
 
 async function sendAdminEmail(subject, title, summary, extraHtml = "") {
@@ -354,23 +334,9 @@ async function sendAdminEmail(subject, title, summary, extraHtml = "") {
     const safeSummary = escapeHtml(summary).replaceAll("\n", "<br>");
     const html = `<!doctype html><html><body style="margin:0;background:#08111f;font-family:Arial,sans-serif;color:#eaf1ff"><div style="max-width:680px;margin:24px auto;padding:30px;background:#111e33;border:1px solid #29415f;border-radius:18px"><div style="font-size:13px;letter-spacing:2px;color:#6ea8ff">CHESSALIVE RELEASE CONSOLE</div><h1 style="margin:14px 0 8px;color:#fff">${safeTitle}</h1><p style="color:#b8c9e5;line-height:1.6">${safeSummary}</p><ul style="padding-left:20px;line-height:1.9">${extraHtml || releaseStepsHtml()}</ul><p style="margin-top:24px"><a href="${escapeHtml(productionUrl)}" style="color:#8cc2ff">Open production</a></p></div></body></html>`;
     const text = `${title}\n\n${summary}\n\n${productionUrl}`;
-    if (resendApiKey) {
-      const response = await fetch(resendApiUrl, {
-        method: "POST",
-        signal: AbortSignal.timeout(10_000),
-        headers: { Authorization: `Bearer ${resendApiKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ from: resendFrom, to: admins, subject, html, text }),
-      });
-      if (!response.ok) throw new Error(`Resend ${response.status}: ${(await response.text()).slice(0, 240)}`);
-      appendLog(`[notify] Admin email sent via Resend to ${admins.length} recipients.\n`); return true;
-    }
-    if (!smtpUrl || !nodemailer) { appendLog("[notify] No email provider is configured; admin email was not sent.\n"); return false; }
-    const transporter = nodemailer.createTransport(smtpUrl);
-    await transporter.sendMail({
-      from: smtpFrom, to: admins.join(","), subject,
-      text, html,
-    });
-    appendLog(`[notify] Admin email sent via SMTP to ${admins.length} recipients.\n`); return true;
+    if (!mailer.providers.length) { appendLog("[notify] No email provider is configured; admin email was not sent.\n"); return false; }
+    const provider = await mailer.send({ to: admins, subject, text, html });
+    appendLog(`[notify] Admin email sent via ${provider} to ${admins.length} recipients.\n`); return true;
   } catch (error) { appendLog(`[notify] Admin email failed: ${error.message}\n`); return false; }
 }
 
