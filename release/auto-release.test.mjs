@@ -72,7 +72,7 @@ test('the console builds main every hour, goes live only while switched on, and 
   try {
     await mkdir(join(root, 'release/branding'), { recursive: true }); await mkdir(join(root, 'main'));
     for (const file of ['chessalive-logo.png', 'favicon.png']) await copyFile(new URL('branding/' + file, import.meta.url), join(root, 'release/branding', file));
-    for (const file of ['approvals.mjs', 'auto-release.mjs', 'build-trigger.mjs', 'build-metrics.mjs', 'dashboard.mjs', 'mailer.mjs', 'monitor-policy.mjs', 'resource-monitor.mjs', 'resource-snapshot.py', 'cloud-resource-snapshot.py', 'runtime_transaction.py', 'release_store.py', 'handoff.py']) await copyFile(new URL(file, import.meta.url), join(root, 'release', file));
+    for (const file of ['approvals.mjs', 'auto-release.mjs', 'build-trigger.mjs', 'build-metrics.mjs', 'change-list.mjs', 'dashboard.mjs', 'mailer.mjs', 'monitor-policy.mjs', 'resource-monitor.mjs', 'resource-snapshot.py', 'cloud-resource-snapshot.py', 'runtime_transaction.py', 'release_store.py', 'handoff.py']) await copyFile(new URL(file, import.meta.url), join(root, 'release', file));
     git('init', '-q', '-b', 'main'); git('commit', '-q', '--allow-empty', '-m', 'live'); const live = git('rev-parse', 'HEAD');
     const key = join(root, 'key'); await writeFile(key, 'f'.repeat(64));
     const edit = body => `python3 - <<'PY'\nimport json,os,subprocess,sys\np='${status}'; d=json.load(open(p))\nmain=subprocess.check_output(['git','-C','${join(root, 'main')}','rev-parse','HEAD'],text=True).strip()\n${body}\njson.dump(d,open(p,'w'))\nPY\n`;
@@ -118,8 +118,15 @@ test('the console builds main every hour, goes live only while switched on, and 
     await until('live', async () => await liveNow() === git('rev-parse', 'HEAD'));
     assert.equal(await readFile(join(root, 'proof'), 'utf8'), 'lakshmi', 'the host accepted the standing proof');
 
-    commit('two');
+    commit('feat(play): two <b>'); commit('fix: three'); commit('docs: four');
     await until('built and live in one go', async () => await liveNow() === git('rev-parse', 'HEAD'));
+    await until('the admins get the list of changes', () => mails.some(m => m.subject.startsWith('ChessAlive is live with 3 changes')));
+    const told = mails.find(m => m.subject.startsWith('ChessAlive is live with 3 changes'));
+    assert.equal(told.to.length, 3, 'all three admins');
+    assert.match(told.text, /started by Hourly release[\s\S]*New\n- Two <b> \(play\)\n\nFixed\n- Three\n\nOther\n- Four\n/);
+    assert.match(told.html, /Two &lt;b&gt; \(play\)/);
+    assert.ok(!/- One/.test(told.text), 'only what is new since the last release');
+    assert.ok(mails.some(m => m.subject.startsWith('ChessAlive is live with 1 change (') && /- One/.test(m.text)));
     await until('idle', async () => (await view()).release.status === 'succeeded');
     assert.deepEqual(await ran(), ['build', 'promote', 'build', 'promote']);
 

@@ -11,6 +11,7 @@ import { dashboardHtml, loginHtml } from "./dashboard.mjs";
 import { stepTemplate, emptyMetrics, elapsedMs, applyStepEvent, createLineDecoder, parseStepEvent, sampleProcessMemory, recordMemory, finishSteps } from "./build-metrics.mjs";
 import { createApprovalManager, parseApproversConfig, parseQuorumConfig } from "./approvals.mjs";
 import { createHourlySwitch, decideHourlyRun, untilNextHour } from "./auto-release.mjs";
+import { changesBetween, renderChanges } from "./change-list.mjs";
 
 import { createMailer, stripQuotes } from "./mailer.mjs";
 import { createMonitorIssueReport, MONITOR_INTERVAL_MS, nextMonitorIncidentState } from "./monitor-policy.mjs";
@@ -335,21 +336,42 @@ async function sendOtpEmail(approver, code) {
   console.log(`[mail] Sign-in code sent via ${provider}.`);
 }
 
-async function sendAdminEmail(subject, title, summary, extraHtml = "") {
+async function sendAdminEmail(subject, title, summary, extraHtml = "", extraText = "") {
   try {
     const safeTitle = escapeHtml(title);
     const safeSummary = escapeHtml(summary).replaceAll("\n", "<br>");
     const html = `<!doctype html><html><body style="margin:0;background:#08111f;font-family:Arial,sans-serif;color:#eaf1ff"><div style="max-width:680px;margin:24px auto;padding:30px;background:#111e33;border:1px solid #29415f;border-radius:18px"><div style="font-size:13px;letter-spacing:2px;color:#6ea8ff">CHESSALIVE RELEASE CONSOLE</div><h1 style="margin:14px 0 8px;color:#fff">${safeTitle}</h1><p style="color:#b8c9e5;line-height:1.6">${safeSummary}</p><ul style="padding-left:20px;line-height:1.9">${extraHtml || releaseStepsHtml()}</ul><p style="margin-top:24px"><a href="${escapeHtml(productionUrl)}" style="color:#8cc2ff">Open production</a></p></div></body></html>`;
-    const text = `${title}\n\n${summary}\n\n${productionUrl}`;
+    const text = `${title}\n\n${summary}\n\n${extraText ? `${extraText}\n\n` : ""}${productionUrl}`;
     if (!mailer.providers.length) { appendLog("[notify] No email provider is configured; admin email was not sent.\n"); return false; }
     const provider = await mailer.send({ to: admins, subject, text, html });
     appendLog(`[notify] Admin email sent via ${provider} to ${admins.length} recipients.\n`); return true;
   } catch (error) { appendLog(`[notify] Admin email failed: ${error.message}\n`); return false; }
 }
 
+/** Tells the admins what went live: every change between the version before and this one. */
+async function sendPublishedEmail({ runId, actor, from, to }) {
+  const when = new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" });
+  const released = `Released ${when} India time${actor ? `, started by ${actor.name}` : ""} (#${runId}).`;
+  const link = from && to ? `\nAll details: ${gitUrl}/compare/${from}...${to}` : "";
+  try {
+    const changes = await changesBetween({
+      historyDir: resolve(dirname(releaseStateFile), "history.git"),
+      sourceUrl: process.env.SOURCE_GIT_URL || `${gitUrl}.git`, ref: process.env.SOURCE_GIT_REF || "main",
+      from, to, env: gitEnv(),
+    });
+    const count = changes.length === 1 ? "1 change" : changes.length ? `${changes.length} changes` : "no new changes";
+    const list = renderChanges(changes, { gitUrl, escapeHtml });
+    return await sendAdminEmail(`ChessAlive is live with ${count} (#${runId})`, `ChessAlive is live with ${count}`, released + link, list.html, list.text);
+  } catch (error) {
+    appendLog(`[notify] The list of changes could not be read: ${error.message}\n`);
+    return sendAdminEmail(`ChessAlive is live (#${runId})`, "ChessAlive is live", `${released} The list of changes could not be read this time. ${releaseCommitSummary()}${link}`);
+  }
+}
+
 function startBuild(kind = 'build', options = {}) {
   if (state.release.child) return false;
   refreshCommitMetadata();
+  const liveBefore = rollback.current?.commitHash, promoted = rollback.preprod?.commitHash;
   const isRollback = kind === 'rollback';
   const isPromote = kind === 'promote';
   const targetEnv = defaultDeployTarget;
@@ -417,9 +439,10 @@ function startBuild(kind = 'build', options = {}) {
     void monitorProduction();
     if (code === 0 && options.onSucceeded) void refreshed.then(() => options.onSucceeded()).catch(error => appendLog(`\n[hourly] ${error.message}\n`));
     if (isRollback) void sendAdminEmail(code === 0 ? 'ChessAlive rollback completed' : 'ChessAlive rollback needs attention', code === 0 ? 'Previous release restored' : 'Rollback did not complete', code === 0 ? 'The retained previous release is live on Mumbai and passed the health check.' : `Rollback did not complete. Review the operation log. Exit code: ${code ?? 'unknown'}.`);
-    else if (isPromote) void sendAdminEmail(code === 0 ? `ChessAlive Pre-Prod promoted to Production (#${state.release.runId})` : `ChessAlive production promotion #${state.release.runId} failed`, code === 0 ? 'Pre-Prod promoted to Production' : 'Production promotion needs attention', code === 0 ? `The tested Pre-Prod release is now live on Mumbai production with zero-disruption handoff. ${releaseCommitSummary()}` : `Promotion did not complete; the site's code stayed on its prior release.${state.release.steps.some(item => item.id === 'promote_content' && ['done', 'failed'].includes(item.status)) ? ' New pieces may already be published, and Rollback does not undo that.' : ''} Exit code: ${code ?? 'unknown'}.`);
+    else if (code === 0 && (isPromote || targetEnv !== 'preprod')) void sendPublishedEmail({ runId: state.release.runId, actor: options.actor, from: liveBefore, to: isPromote ? promoted : commitHash });
+    else if (isPromote) void sendAdminEmail(`ChessAlive production promotion #${state.release.runId} failed`, 'Production promotion needs attention', `Promotion did not complete; the site's code stayed on its prior release.${state.release.steps.some(item => item.id === 'promote_content' && ['done', 'failed'].includes(item.status)) ? ' New pieces may already be published, and Rollback does not undo that.' : ''} Exit code: ${code ?? 'unknown'}.`);
     else if (targetEnv === 'preprod') void sendAdminEmail(code === 0 ? `ChessAlive Pre-Prod #${state.release.runId} ready for testing` : `ChessAlive Pre-Prod build #${state.release.runId} failed`, code === 0 ? 'Pre-Prod build ready for admin testing' : 'Pre-Prod build needs attention', code === 0 ? `The requested source commit is live on Pre-Prod (${preprodUrl}). Production was not touched. Test thoroughly, then click "Promote to Production" in the Release Console. ${releaseCommitSummary()}` : `The Pre-Prod build did not complete; production was untouched. Exit code: ${code ?? 'unknown'}. ${releaseCommitSummary()}`, releaseCommitHtml(code === 0));
-    else void sendAdminEmail(code === 0 ? `ChessAlive release #${state.release.runId} deployed` : `ChessAlive release #${state.release.runId} failed`, code === 0 ? "Release deployed successfully" : "Release needs attention", code === 0 ? `The requested source commit is live on Mumbai production. ${releaseCommitSummary()}` : `The release did not complete, so the requested source commit was not deployed. Exit code: ${code ?? "unknown"}. ${releaseCommitSummary()}`, releaseCommitHtml(code === 0));
+    else void sendAdminEmail(`ChessAlive release #${state.release.runId} failed`, "Release needs attention", `The release did not complete, so the requested source commit was not deployed. Exit code: ${code ?? "unknown"}. ${releaseCommitSummary()}`, releaseCommitHtml(false));
   });
   return true;
 }
@@ -790,11 +813,15 @@ const server = createServer(async (request, response) => {
   sendJson(response, 404, { error: "not found" });
 });
 
-async function readMainCommit() {
+function gitEnv() {
   const key = process.env.SOURCE_SSH_KEY;
+  return { ...process.env, GIT_TERMINAL_PROMPT: '0', ...(key ? { GIT_SSH_COMMAND: `ssh -i ${key} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new` } : {}) };
+}
+
+async function readMainCommit() {
   const { stdout } = await execFileAsync('git', ['ls-remote', process.env.SOURCE_GIT_URL || `${gitUrl}.git`, `refs/heads/${process.env.SOURCE_GIT_REF || 'main'}`], {
     timeout: 30_000,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...(key ? { GIT_SSH_COMMAND: `ssh -i ${key} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new` } : {}) },
+    env: gitEnv(),
   });
   return stdout.trim().split(/\s+/)[0] || '';
 }

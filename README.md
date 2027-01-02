@@ -80,6 +80,9 @@ Set the secret values only in `/etc/chessalive-build.env`, never in Git. At mini
 
 ### Email
 
+When a build goes live, all admins get the list of changes since the version before it, grouped into
+New, Fixed and Other (`release/change-list.mjs`; its copy of the history is `.state/history.git`).
+
 Sign-in codes, release results and monitoring alerts go out through Gmail (`release/mailer.mjs`):
 
 - `BUILD_GMAIL_SENDER`: the Workspace mailbox that sends.
@@ -152,4 +155,5 @@ If it differs from what is live, it is built and tested on Pre-Prod. It goes on 
   The signed proof says `standing_override` and names who switched it on and when.
 - A veto stops it. A rollback switches it off, because the next hour would put the same code live again.
 - A commit whose scheduled release failed is not tried again until `main` has a new commit.
+- When nothing on `main` is new, the check does nothing: no build, no mail.
 - State: `.state/hourly-release.json`. To stop the schedule altogether, remove `HOURLY_RELEASE` and restart.
