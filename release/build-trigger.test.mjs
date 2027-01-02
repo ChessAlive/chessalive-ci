@@ -35,7 +35,7 @@ test('authenticated console measures operations, serializes builds and rollbacks
   try {
     await mkdir(join(root, 'release/branding'), { recursive: true });
     for (const file of ['chessalive-logo.png', 'favicon.png']) await copyFile(new URL('branding/' + file, import.meta.url), join(root, 'release/branding', file));
-    for (const file of ['approvals.mjs', 'build-trigger.mjs', 'build-metrics.mjs', 'dashboard.mjs', 'mailer.mjs', 'monitor-policy.mjs', 'resource-monitor.mjs', 'resource-snapshot.py', 'cloud-resource-snapshot.py']) await copyFile(new URL(file, import.meta.url), join(root, 'release', file));
+    for (const file of ['approvals.mjs', 'auto-release.mjs', 'build-trigger.mjs', 'build-metrics.mjs', 'dashboard.mjs', 'mailer.mjs', 'monitor-policy.mjs', 'resource-monitor.mjs', 'resource-snapshot.py', 'cloud-resource-snapshot.py']) await copyFile(new URL(file, import.meta.url), join(root, 'release', file));
     await writeFile(join(root, 'release/local-release.sh'), `#!/usr/bin/env bash\nset -eu\nprintf 'content-policy=%s\\n' "$SKIP_CONTENT"\nprintf '@@CHESSALIVE_STEP {"id":"web","status":"running"}\\n'\nnode -e 'const bytes=Buffer.alloc(32*1024*1024, 1);setTimeout(()=>console.log(bytes.length),2200)'\nprintf '@@CHESSALIVE_STEP {"id":"web","status":"done"}\\n'\n`);
     await writeFile(join(root, 'rollback-status.json'), JSON.stringify({ available: false, reason: 'No complete fallback', current: { commitHash: 'aaaaaaa', commitMessage: 'Current release' } }));
     await writeFile(join(root, 'release/rollback-chessd.sh'), `#!/usr/bin/env bash
@@ -193,7 +193,7 @@ test('enforces individual email OTP login, any 2-of-3 quorum, and Lakshmi veto &
   try {
     await mkdir(join(root, 'release/branding'), { recursive: true });
     for (const file of ['chessalive-logo.png', 'favicon.png']) await copyFile(new URL('branding/' + file, import.meta.url), join(root, 'release/branding', file));
-    for (const file of ['approvals.mjs', 'build-trigger.mjs', 'build-metrics.mjs', 'dashboard.mjs', 'mailer.mjs', 'monitor-policy.mjs', 'resource-monitor.mjs', 'resource-snapshot.py', 'cloud-resource-snapshot.py', 'runtime_transaction.py', 'release_store.py', 'handoff.py']) {
+    for (const file of ['approvals.mjs', 'auto-release.mjs', 'build-trigger.mjs', 'build-metrics.mjs', 'dashboard.mjs', 'mailer.mjs', 'monitor-policy.mjs', 'resource-monitor.mjs', 'resource-snapshot.py', 'cloud-resource-snapshot.py', 'runtime_transaction.py', 'release_store.py', 'handoff.py']) {
       await copyFile(new URL(file, import.meta.url), join(root, 'release', file));
     }
     await writeFile(approvalSecretFile, `${approvalSecret}\n`, { mode: 0o600 });
@@ -398,7 +398,7 @@ test('without any mail key the console still asks for an emailed code', { timeou
   try {
     await mkdir(join(root, 'release/branding'), { recursive: true });
     for (const file of ['chessalive-logo.png', 'favicon.png']) await copyFile(new URL('branding/' + file, import.meta.url), join(root, 'release/branding', file));
-    for (const file of ['approvals.mjs', 'build-trigger.mjs', 'build-metrics.mjs', 'dashboard.mjs', 'mailer.mjs', 'monitor-policy.mjs', 'resource-monitor.mjs', 'resource-snapshot.py', 'cloud-resource-snapshot.py']) await copyFile(new URL(file, import.meta.url), join(root, 'release', file));
+    for (const file of ['approvals.mjs', 'auto-release.mjs', 'build-trigger.mjs', 'build-metrics.mjs', 'dashboard.mjs', 'mailer.mjs', 'monitor-policy.mjs', 'resource-monitor.mjs', 'resource-snapshot.py', 'cloud-resource-snapshot.py']) await copyFile(new URL(file, import.meta.url), join(root, 'release', file));
     child = spawn(process.execPath, [join(root, 'release/build-trigger.mjs')], {
       env: { PATH: process.env.PATH, BUILD_RESOURCE_MONITOR_ENABLED: 'no', BUILD_TRIGGER_HOST: '127.0.0.1', BUILD_TRIGGER_PORT: '0', BUILD_TRIGGER_TOKEN: 'shared-console-pass', PUBLIC_URL: 'http://127.0.0.1:1', SOURCE_DIR: root, BUILD_STATE_FILE: join(root, '.state/latest-release.json'), PROMOTE_APPROVAL_STATE_FILE: join(root, '.state/promote-approvals.json') },
       stdio: ['ignore', 'pipe', 'pipe'],

@@ -1210,7 +1210,9 @@ def verify_promote_approval(
                 f"Promotion blocked: requires at least {min_approvals} distinct authorized admin approvals "
                 f"(got {len(seen_ids)})"
             )
-    elif mode == "veto_override":
+    elif mode in ("veto_override", "standing_override"):
+        # standing_override is the hourly release: the same authority, given once in the console and still
+        # switched on there. The proof itself is signed fresh for each release, so its age limit holds.
         override_by = payload.get("overrideBy")
         if not isinstance(override_by, dict):
             raise RuntimeError("Promotion blocked: missing override authorizer")

@@ -139,3 +139,17 @@ database migrations. One complete compatible previous release supports the conso
 button. Failed candidates recover through a fresh previous process with the latest transferred
 game state. See [deployment and recovery](release/SEAMLESS_DEPLOYMENTS.md) for bootstrap,
 retention, operational limits and interrupted-release recovery.
+
+## Hourly release
+
+With `HOURLY_RELEASE=yes` in `/etc/chessalive-build.env` the console looks at `main` at every full hour.
+If it differs from what is live, it is built and tested on Pre-Prod. It goes on to production only while
+"Hourly release to production" is switched on in the console.
+
+- Only an admin with release override power (Lakshmi) can switch it on, signed in with an emailed code.
+  Any admin can switch it off. Every change is emailed to all admins.
+- While it is on, nobody approves these releases: the 2-of-3 rule holds for releases started by hand.
+  The signed proof says `standing_override` and names who switched it on and when.
+- A veto stops it. A rollback switches it off, because the next hour would put the same code live again.
+- A commit whose scheduled release failed is not tried again until `main` has a new commit.
+- State: `.state/hourly-release.json`. To stop the schedule altogether, remove `HOURLY_RELEASE` and restart.

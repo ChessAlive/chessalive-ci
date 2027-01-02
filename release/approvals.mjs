@@ -369,7 +369,7 @@ export function createApprovalManager({
     return { changed: true, status: getStatus(rel) };
   }
 
-  function buildSignedProof(releaseId, secret, { commitHash = null, version = null, overrideBy = null } = {}) {
+  function buildSignedProof(releaseId, secret, { commitHash = null, version = null, overrideBy = null, standingGrant = null } = {}) {
     const rel = String(releaseId || "").trim();
     if (!rel) throw new Error("No Pre-Prod release ID to promote");
     let status = getStatus(rel);
@@ -378,6 +378,24 @@ export function createApprovalManager({
       throw new Error(`Release ${rel} is vetoed by ${status.veto.name}${reasonSuffix}; lift the veto before promoting`);
     }
     const issuedAt = new Date(now()).toISOString();
+    if (standingGrant) {
+      // The hourly release: authority given once in the console by an override holder, named as what
+      // it is. It records no personal approval of this build, because nobody looked at it.
+      const canonical = resolveApprover(standingGrant);
+      const grantedAt = String(standingGrant.grantedAt || "").trim();
+      if (!canonical || !canonical.canOverride || !grantedAt) {
+        throw new Error("Only Lakshmi can authorise the hourly release to production");
+      }
+      return signApprovalProof({
+        schemaVersion: 2,
+        releaseId: rel,
+        commitHash: commitHash || "",
+        issuedAt,
+        mode: "standing_override",
+        overrideBy: { id: canonical.id, name: canonical.name, email: canonical.email, overriddenAt: grantedAt },
+        approvers: [{ id: canonical.id, name: canonical.name, email: canonical.email, approvedAt: grantedAt }],
+      }, secret);
+    }
     if (overrideBy) {
       const canonical = resolveApprover(overrideBy);
       if (!canonical || !canonical.canOverride) {

@@ -212,6 +212,24 @@ class PreprodPromoteTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "must be present in approvers list"):
                 runtime_transaction.verify_promote_approval(rel_id, missing_self_override, key_file=key_file)
 
+            # The hourly release: Lakshmi's standing authority passes however long ago it was given,
+            # but the proof for each release must be fresh, and nobody else can hold it.
+            long_ago = (datetime.now(timezone.utc) - timedelta(days=40)).isoformat().replace("+00:00", "Z")
+            standing_by = {**lakshmi_override_meta, "overriddenAt": long_ago}
+            standing_approver = [{**lakshmi, "approvedAt": long_ago}]
+            standing = sign_proof(rel_id, secret, standing_approver, mode="standing_override", override_by=standing_by)
+            self.assertEqual(runtime_transaction.verify_promote_approval(rel_id, standing, key_file=key_file), ["lakshmi"])
+            stale = (datetime.now(timezone.utc) - timedelta(seconds=600)).isoformat().replace("+00:00", "Z")
+            with self.assertRaisesRegex(RuntimeError, "expired"):
+                runtime_transaction.verify_promote_approval(
+                    rel_id, sign_proof(rel_id, secret, standing_approver, issued_at=stale, mode="standing_override", override_by=standing_by), key_file=key_file)
+            with self.assertRaisesRegex(RuntimeError, "does not have release override authority"):
+                runtime_transaction.verify_promote_approval(
+                    rel_id, sign_proof(rel_id, secret, [vinoth], mode="standing_override", override_by=vinoth_override_meta), key_file=key_file)
+            with self.assertRaisesRegex(RuntimeError, "missing override authorizer"):
+                runtime_transaction.verify_promote_approval(
+                    rel_id, sign_proof(rel_id, secret, [lakshmi], mode="standing_override"), key_file=key_file)
+
             # Vetoed flag in payload is rejected
             vetoed_payload = sign_proof(rel_id, secret, [vinoth, avinash], extra={"vetoed": True})
             with self.assertRaisesRegex(RuntimeError, "release is vetoed"):

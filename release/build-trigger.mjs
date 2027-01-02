@@ -10,6 +10,7 @@ import { createResourceMonitor } from "./resource-monitor.mjs";
 import { dashboardHtml, loginHtml } from "./dashboard.mjs";
 import { stepTemplate, emptyMetrics, elapsedMs, applyStepEvent, createLineDecoder, parseStepEvent, sampleProcessMemory, recordMemory, finishSteps } from "./build-metrics.mjs";
 import { createApprovalManager, parseApproversConfig, parseQuorumConfig } from "./approvals.mjs";
+import { createHourlySwitch, decideHourlyRun, untilNextHour } from "./auto-release.mjs";
 
 import { createMailer, stripQuotes } from "./mailer.mjs";
 import { createMonitorIssueReport, MONITOR_INTERVAL_MS, nextMonitorIncidentState } from "./monitor-policy.mjs";
@@ -59,6 +60,10 @@ function loadApprovalSecret() {
   return "";
 }
 const approvals = createApprovalManager({ stateFile: approvalStateFile, approvers: requiredApprovers, requiredCount: requiredQuorum });
+const hourly = createHourlySwitch({ stateFile: process.env.HOURLY_RELEASE_STATE_FILE || resolve(root, ".state/hourly-release.json"), approvals });
+// Off unless the host says so; even then nothing reaches production until the console switch is on.
+const hourlyBuilds = process.env.HOURLY_RELEASE === "yes";
+const hourlyActor = { name: "Hourly release", email: "automatic" };
 const monitorPaths = (process.env.MONITOR_PATHS || "/,/health,/version,/play,/tactics,/coach")
   .split(",").map(value => value.trim()).filter(Boolean);
 const maxLogBytes = 120_000;
@@ -285,6 +290,7 @@ function publicState(session = null) {
       resources: pp.resources || null,
     },
     topology: rollback.topology || null,
+    hourly: { builds: hourlyBuilds, ...hourly.publicState(), nextCheckAt: hourlyBuilds ? new Date(Date.now() + untilNextHour(Date.now())).toISOString() : null, canTurnOn: Boolean(session?.otpVerified && userCanOverride), canTurnOff: Boolean(session?.otpVerified && session?.admin) },
     release: { kind: state.release.kind || 'build', status: state.release.status, runId: state.release.runId, startedAt: state.release.startedAt, finishedAt: state.release.finishedAt, exitCode: state.release.exitCode, durationMs: elapsedMs(state.release.startedAt, state.release.finishedAt), metrics: state.release.metrics, steps: state.release.steps.map(item => ({ ...item, durationMs: item.startedAt ? elapsedMs(item.startedAt, item.finishedAt) : item.durationMs })), log: state.release.log.slice(-14_000) },
     production: { url: productionUrl, version: production.version || null, builtAt: production.builtAt || null, commitHash: deployedCommit, commitMessage: rollback.current?.commitMessage || (deployedCommit === 'unknown' ? 'Deployed source metadata unavailable' : commitMessage), commitDate: rollback.current ? rollback.current.commitDate : commitDate, gitLink: deployedCommit !== "unknown" ? `${gitUrl}/commit/${deployedCommit}` : gitUrl },
     monitor: { level: state.monitor.level, checkedAt: state.monitor.checkedAt, latencyMs: state.monitor.latencyMs, summary: state.monitor.summary, checks: state.monitor.checks },
@@ -350,7 +356,9 @@ function startBuild(kind = 'build', options = {}) {
   const script = isRollback ? './release/rollback-chessd.sh' : isPromote ? './release/promote-chessd.sh' : './release/local-release.sh';
   const actorLine = options.actor ? `Triggered by ${options.actor.name} (${options.actor.email})\n` : '';
   const approvalLine = isPromote && options.approversSummary
-    ? (options.overrideUsed
+    ? (options.standingUsed
+      ? `Authorized by the hourly release switch: ${options.approversSummary}\n`
+      : options.overrideUsed
       ? `Authorized via Lakshmi unilateral release override: ${options.approversSummary}\n`
       : `Verified 2-of-3 admin approval quorum: ${options.approversSummary}\n`)
     : '';
@@ -397,14 +405,17 @@ function startBuild(kind = 'build', options = {}) {
     state.release.exitCode = code;
     state.release.status = code === 0 ? 'succeeded' : 'failed';
     state.release.finishedAt = new Date().toISOString();
+    // Before the console counts as free again, so that no hourly check can retry a commit that just failed.
+    if (code !== 0) options.onFailed?.();
     state.release.child = null;
     state.release.metrics.currentRssBytes = null;
     state.release.metrics.available = false;
     finishSteps(state.release.steps, code === 0);
     appendLog(`\nFinished with ${signal ? `signal ${signal}` : `exit code ${code ?? 'unknown'}`}.\n`);
     persistRelease();
-    void refreshRollback();
+    const refreshed = refreshRollback();
     void monitorProduction();
+    if (code === 0 && options.onSucceeded) void refreshed.then(() => options.onSucceeded()).catch(error => appendLog(`\n[hourly] ${error.message}\n`));
     if (isRollback) void sendAdminEmail(code === 0 ? 'ChessAlive rollback completed' : 'ChessAlive rollback needs attention', code === 0 ? 'Previous release restored' : 'Rollback did not complete', code === 0 ? 'The retained previous release is live on Mumbai and passed the health check.' : `Rollback did not complete. Review the operation log. Exit code: ${code ?? 'unknown'}.`);
     else if (isPromote) void sendAdminEmail(code === 0 ? `ChessAlive Pre-Prod promoted to Production (#${state.release.runId})` : `ChessAlive production promotion #${state.release.runId} failed`, code === 0 ? 'Pre-Prod promoted to Production' : 'Production promotion needs attention', code === 0 ? `The tested Pre-Prod release is now live on Mumbai production with zero-disruption handoff. ${releaseCommitSummary()}` : `Promotion did not complete; the site's code stayed on its prior release.${state.release.steps.some(item => item.id === 'promote_content' && ['done', 'failed'].includes(item.status)) ? ' New pieces may already be published, and Rollback does not undo that.' : ''} Exit code: ${code ?? 'unknown'}.`);
     else if (targetEnv === 'preprod') void sendAdminEmail(code === 0 ? `ChessAlive Pre-Prod #${state.release.runId} ready for testing` : `ChessAlive Pre-Prod build #${state.release.runId} failed`, code === 0 ? 'Pre-Prod build ready for admin testing' : 'Pre-Prod build needs attention', code === 0 ? `The requested source commit is live on Pre-Prod (${preprodUrl}). Production was not touched. Test thoroughly, then click "Promote to Production" in the Release Console. ${releaseCommitSummary()}` : `The Pre-Prod build did not complete; production was untouched. Exit code: ${code ?? 'unknown'}. ${releaseCommitSummary()}`, releaseCommitHtml(code === 0));
@@ -743,15 +754,100 @@ const server = createServer(async (request, response) => {
     if (!startBuild('promote', { actor: session.admin, approvalProof, approversSummary, overrideUsed: useOverride })) return sendJson(response, 409, { error: 'a release is already running', ...publicState(session) });
     return sendJson(response, 202, publicState(session));
   }
+  if (url.pathname === '/api/hourly' && request.method === 'POST') {
+    if (!session.admin?.id || !session.otpVerified) {
+      return sendJson(response, 403, { error: 'Individual admin email sign-in is required.', ...publicState(session) });
+    }
+    let on;
+    try { on = JSON.parse(await readBody(request))?.on; } catch { /* checked below */ }
+    if (typeof on !== 'boolean') return sendJson(response, 400, { error: 'Invalid hourly release request', ...publicState(session) });
+    if (on && !approvals.canOverride(session.admin)) {
+      return sendJson(response, 403, { error: 'Only Lakshmi can switch on the hourly release to production.', ...publicState(session) });
+    }
+    if (on) hourly.turnOn(session.admin); else hourly.turnOff(session.admin);
+    void sendAdminEmail(
+      `ChessAlive hourly release switched ${on ? 'ON' : 'OFF'} by ${session.admin.name}`,
+      `Hourly release to production is ${on ? 'on' : 'off'}`,
+      on
+        ? `${session.admin.name} switched on the hourly release. Every hour, if main has changed, it is built, tested on Pre-Prod and put live without a 2-of-3 approval. A veto still stops it, and any admin can switch it off in the console.`
+        : `${session.admin.name} switched off the hourly release. Production again needs 2 of 3 approvals or Lakshmi's override.`,
+    );
+    return sendJson(response, 200, publicState(session));
+  }
   if (url.pathname === '/api/rollback' && request.method === 'POST') {
     if (state.release.child) return sendJson(response, 409, { error: 'a release is already running', ...publicState(session) });
     await refreshRollback();
     if (!rollback.available) return sendJson(response, 409, { error: rollback.reason || 'No complete previous release is available', ...publicState(session) });
     if (!startBuild('rollback', { actor: session.admin })) return sendJson(response, 409, { error: 'a release is already running', ...publicState(session) });
+    if (hourly.isOn()) {
+      // Otherwise the next full hour would put the release that was just taken back live again.
+      hourly.turnOff(session.admin);
+      appendLog('[hourly] Switched off: after a rollback the hourly release would put the same code live again.\n');
+      void sendAdminEmail(`ChessAlive hourly release switched OFF by the rollback (${session.admin.name})`, 'Hourly release to production is off', `${session.admin.name} rolled production back, so the hourly release was switched off. Otherwise it would put the same code live again within the hour. Lakshmi can switch it on again in the console once main is good.`);
+    }
     return sendJson(response, 202, publicState(session));
   }
   sendJson(response, 404, { error: "not found" });
 });
+
+async function readMainCommit() {
+  const key = process.env.SOURCE_SSH_KEY;
+  const { stdout } = await execFileAsync('git', ['ls-remote', process.env.SOURCE_GIT_URL || `${gitUrl}.git`, `refs/heads/${process.env.SOURCE_GIT_REF || 'main'}`], {
+    timeout: 30_000,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...(key ? { GIT_SSH_COMMAND: `ssh -i ${key} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new` } : {}) },
+  });
+  return stdout.trim().split(/\s+/)[0] || '';
+}
+
+async function hourlyCheck() {
+  let mainCommit = '';
+  try { mainCommit = await readMainCommit(); } catch { /* decideHourlyRun says main could not be read */ }
+  // A refresh may already be under way from before the last release ended: wait for it, then look afresh.
+  await refreshRollback(); await refreshRollback();
+  const pp = rollback.preprod || {};
+  const decision = decideHourlyRun({
+    running: Boolean(state.release.child),
+    mainCommit,
+    liveCommit: rollback.current?.commitHash,
+    preprod: { commitHash: pp.commitHash, promotable: Boolean(pp.promotable) },
+    switchedOn: hourly.isOn(),
+    vetoed: approvals.getStatus(pp.releaseId).vetoed,
+    failedCommit: hourly.failedCommit(),
+  });
+  hourly.noteCheck(decision.action, decision.reason);
+  console.log(`[hourly] ${decision.action}: ${decision.reason}`);
+  if (decision.action === 'build') {
+    startBuild('build', {
+      actor: hourlyActor,
+      onFailed: () => hourly.noteFailure(mainCommit),
+      // The switch, a veto and the state of the build are read again here, after the build.
+      onSucceeded: () => hourlyPromote(),
+    });
+  } else if (decision.action === 'promote') await hourlyPromote();
+}
+
+async function hourlyPromote() {
+  await refreshRollback();
+  const pp = rollback.preprod || {}, grant = hourly.grant();
+  if (!grant || state.release.child || !pp.releaseId || !pp.promotable) return;
+  if (approvals.getStatus(pp.releaseId).vetoed) return hourly.noteCheck('none', 'the Pre-Prod build is vetoed');
+  const secret = loadApprovalSecret();
+  if (!secret) return hourly.noteCheck('none', 'the approval signing key is not configured');
+  const approvalProof = approvals.buildSignedProof(pp.releaseId, secret, { commitHash: pp.commitHash, version: pp.version, standingGrant: grant });
+  startBuild('promote', {
+    actor: hourlyActor,
+    approvalProof,
+    standingUsed: true,
+    approversSummary: `${grant.name}, switched on ${grant.grantedAt}`,
+    onFailed: () => hourly.noteFailure(pp.commitHash),
+  });
+}
+
+function scheduleHourly() {
+  setTimeout(() => {
+    void hourlyCheck().catch(error => console.error(`[hourly] ${error.message}`)).finally(scheduleHourly);
+  }, Number(process.env.HOURLY_RELEASE_TEST_MS) || untilNextHour(Date.now()) + 1000);
+}
 
 if (!basicPassword) console.error("BUILD_TRIGGER_TOKEN is not configured; console access is disabled");
 server.listen(port, host, () => console.log(`ChessAlive release console listening on http://${host}:${server.address().port}`));
@@ -759,3 +855,4 @@ resources.start();
 const topologyIntervalMs = Math.max(3000, Math.min(60000, Number(process.env.BUILD_TOPOLOGY_INTERVAL_MS) || 5000));
 void refreshRollback(); setInterval(() => void refreshRollback(), topologyIntervalMs).unref();
 void monitorProduction(); setInterval(() => void monitorProduction(), MONITOR_INTERVAL_MS);
+if (hourlyBuilds) scheduleHourly();
